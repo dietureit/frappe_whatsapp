@@ -122,11 +122,14 @@ def trigger_whatsapp_notifications(event):
         ).send_scheduled_message()
 
 def get_whatsapp_account(phone_id=None, account_type='incoming'):
-    """map whatsapp account with message"""
+    """Return the account that owns phone_id, or the default account when no phone_id is given.
+
+    An unknown phone_id returns None. Falling back to the default account would file
+    another number's messages under it.
+    """
     if phone_id:
         account_name = frappe.db.get_value('WhatsApp Account', {'phone_id': phone_id}, 'name')
-        if account_name:
-            return frappe.get_doc("WhatsApp Account", account_name)
+        return frappe.get_doc("WhatsApp Account", account_name) if account_name else None
 
     account_field_type = 'is_default_incoming' if account_type =='incoming' else 'is_default_outgoing' 
     default_account_name = frappe.db.get_value('WhatsApp Account', {account_field_type: 1}, 'name')
@@ -134,6 +137,43 @@ def get_whatsapp_account(phone_id=None, account_type='incoming'):
         return frappe.get_doc("WhatsApp Account", default_account_name)
 
     return None
+
+def get_accounts_sharing_templates(account):
+    """Return the accounts in the same WhatsApp Business Account (WABA), which owns the templates."""
+    business_id = frappe.db.get_value("WhatsApp Account", account, "business_id")
+    if not business_id:
+        return [account]
+    return frappe.get_all("WhatsApp Account", filters={"business_id": business_id}, pluck="name")
+
+
+def get_template_for_account(template, account):
+    """Return the template record that can be sent from account, or None.
+
+    That is the template itself when the account's WABA owns it, else its approved copy
+    (same Meta name and language) in that WABA.
+    """
+    row = frappe.db.get_value(
+        "WhatsApp Templates", template, ["actual_name", "language_code", "whatsapp_account"], as_dict=True
+    )
+    if not row:
+        return None
+
+    accounts = get_accounts_sharing_templates(account)
+    owner = row.whatsapp_account or frappe.db.get_value("WhatsApp Account", {"is_default_incoming": 1}, "name")
+    if owner in accounts:
+        return template
+
+    return frappe.db.get_value(
+        "WhatsApp Templates",
+        {
+            "actual_name": row.actual_name or template,
+            "language_code": row.language_code,
+            "status": "APPROVED",
+            "whatsapp_account": ["in", accounts],
+        },
+        "name",
+    )
+
 
 def format_number(number):
     """Format number."""

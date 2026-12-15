@@ -68,55 +68,51 @@ def process_payload(data: dict):
 	except Exception as e:
 		frappe.log_error(title="WhatsApp Webhook Log Error", message=f"Failed to log webhook: {str(e)}\nData: {json.dumps(data)}")
 
-	messages = []
-	phone_id = None
-	try:
-		messages = data["entry"][0]["changes"][0]["value"].get("messages", [])
-		phone_id = data.get("entry", [{}])[0].get("changes", [{}])[0].get("value", {}).get("metadata", {}).get("phone_number_id")
-	except (KeyError, TypeError, IndexError):
-		# Fallback: try same structure again with safer access
-		try:
-			messages = data["entry"][0]["changes"][0]["value"].get("messages", [])
-		except (KeyError, TypeError, IndexError):
-			messages = []
+	# One call from Meta can hold many changes, for different business numbers
+	for entry in data.get("entry") or []:
+		for change in entry.get("changes") or []:
+			try:
+				process_change(change)
+			except Exception:
+				frappe.log_error(
+					title="WhatsApp Webhook - Change Processing Error",
+					message=f"{frappe.get_traceback()}\nChange: {json.dumps(change)}",
+				)
 
-	sender_profile_name = next(
-		(
-			contact.get("profile", {}).get("name")
-			for entry in data.get("entry", [])
-			for change in entry.get("changes", [])
-			for contact in change.get("value", {}).get("contacts", [])
-		),
-		None,
-	)
 
+def process_change(change):
+	"""Process one webhook change. Each change belongs to exactly one business number."""
+	value = change.get("value") or {}
+
+	# Template events belong to the WABA and carry no phone_number_id
+	if change.get("field") == "message_template_status_update":
+		update_template_status(value)
+		return
+
+	phone_id = (value.get("metadata") or {}).get("phone_number_id")
 	whatsapp_account = get_whatsapp_account(phone_id) if phone_id else None
 	if not whatsapp_account:
 		frappe.log_error(title="WhatsApp Webhook - No Account", message=f"No WhatsApp account found for phone_id: {phone_id}")
 		return
 
-	if messages:
-		for message in messages:
-			try:
-				process_single_message(message, sender_profile_name, whatsapp_account)
-			except Exception as e:
-				message_type = message.get('type', 'unknown')
-				frappe.log_error(
-					title=f"WhatsApp Webhook - Message Processing Error ({message_type})",
-					message=f"Error: {str(e)}\nMessage data: {json.dumps(message)}\nTraceback: {frappe.get_traceback()}"
-				)
-				continue
-	else:
-		changes = None
+	profile_names = {
+		contact.get("wa_id"): (contact.get("profile") or {}).get("name") for contact in value.get("contacts") or []
+	}
+	# wa_id can differ from the sender's number in some countries
+	only_name = next(iter(profile_names.values())) if len(profile_names) == 1 else None
+
+	for message in value.get("messages") or []:
 		try:
-			changes = data["entry"][0]["changes"][0]
-		except (KeyError, TypeError, IndexError):
-			try:
-				changes = data["entry"]["changes"][0]
-			except Exception:
-				changes = None
-		if changes:
-			update_status(changes)
+			process_single_message(message, profile_names.get(message.get("from"), only_name), whatsapp_account)
+		except Exception as e:
+			message_type = message.get('type', 'unknown')
+			frappe.log_error(
+				title=f"WhatsApp Webhook - Message Processing Error ({message_type})",
+				message=f"Error: {str(e)}\nMessage data: {json.dumps(message)}\nTraceback: {frappe.get_traceback()}"
+			)
+
+	for status in value.get("statuses") or []:
+		update_message_status(status)
 
 
 def process_single_message(message, sender_profile_name, whatsapp_account):
@@ -429,40 +425,30 @@ def process_contacts_message(message, sender_profile_name, whatsapp_account, is_
 	}, meta_ts)).insert(ignore_permissions=True)
 
 
-def update_status(data):
-	"""Update status hook."""
-	if data.get("field") == "message_template_status_update":
-		update_template_status(data['value'])
-	elif data.get("field") == "messages":
-		update_message_status(data['value'])
-
-
-def update_template_status(data):
+def update_template_status(value):
 	"""Update template status."""
-	frappe.db.sql(
-		"""UPDATE `tabWhatsApp Templates`
-		SET status = %(event)s
-		WHERE id = %(message_template_id)s""",
-		data
+	frappe.db.set_value(
+		"WhatsApp Templates",
+		{"id": str(value["message_template_id"])},
+		"status",
+		value["event"],
 	)
 
 
-def update_message_status(data):
-	"""Update message status."""
+def update_message_status(status):
+	"""Update the status of one sent message."""
 	try:
-		id = data['statuses'][0]['id']
-		status = data['statuses'][0]['status']
-		conversation = data['statuses'][0].get('conversation', {}).get('id')
-		name = frappe.db.get_value("WhatsApp Message", filters={"message_id": id})
+		conversation = (status.get("conversation") or {}).get("id")
+		name = frappe.db.get_value("WhatsApp Message", filters={"message_id": status["id"]})
 
 		if name:
 			doc = frappe.get_doc("WhatsApp Message", name)
-			doc.status = status
+			doc.status = status["status"]
 			if conversation:
 				doc.conversation_id = conversation
 			doc.save(ignore_permissions=True)
 	except Exception as e:
-		frappe.log_error(title="WhatsApp Status Update Error", message=f"Error: {str(e)}\nData: {json.dumps(data)}")
+		frappe.log_error(title="WhatsApp Status Update Error", message=f"Error: {str(e)}\nData: {json.dumps(status)}")
 
 
 def get_message_timestamp(message):

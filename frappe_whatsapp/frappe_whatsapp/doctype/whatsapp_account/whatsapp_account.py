@@ -20,6 +20,5 @@ class WhatsAppAccount(Document):
 				if whatsapp_account.name == self.name:
 					continue
 
-				whatsapp_account = frappe.get_doc("WhatsApp Account", whatsapp_account.name)
-				whatsapp_account.set(field, 0)
-				whatsapp_account.save()
+				# Saving the other account would run this check again and remove the default from this one
+				frappe.db.set_value("WhatsApp Account", whatsapp_account.name, field, 0)

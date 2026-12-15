@@ -374,7 +374,7 @@ def on_doctype_update():
 
 
 @frappe.whitelist()
-def send_template(to, reference_doctype, reference_name, template):
+def send_template(to, reference_doctype, reference_name, template, whatsapp_account=None):
     try:
         doc = frappe.get_doc({
             "doctype": "WhatsApp Message",
@@ -384,7 +384,8 @@ def send_template(to, reference_doctype, reference_name, template):
             "reference_doctype": reference_doctype,
             "reference_name": reference_name,
             "content_type": "text",
-            "template": template
+            "template": template,
+            "whatsapp_account": whatsapp_account
         })
 
         doc.save()
