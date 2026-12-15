@@ -262,10 +262,32 @@ class TestTemplates(MultiNumberTestCase):
 		self.fetch({"mn-waba-1": [meta_template("mn_old", template_id="old-1")]})
 		self.assertEqual(self.records("mn_old")[(A, "en")].name, old)
 
-	def test_template_status_event_has_no_number(self):
-		self.fetch({"mn-waba-2": [meta_template("mn_status", template_id="12345678901234567")]})
-		event = {"event": "PAUSED", "message_template_id": 12345678901234567, "message_template_name": "mn_status"}
-		process_payload({"entry": [{"changes": [{"field": "message_template_status_update", "value": event}]}]})
+	def test_record_is_kept_when_its_language_was_changed_by_hand(self):
+		self.fetch({"mn-waba-1": [meta_template("mn_lang", "en_US", template_id="l-1")]})
+		name = self.records("mn_lang")[(A, "en_US")].name
+		frappe.db.set_value("WhatsApp Templates", name, "language_code", "en")
 
+		self.fetch({"mn-waba-1": [meta_template("mn_lang", "en_US", template_id="l-1")]})
+		records = self.records("mn_lang")
+		self.assertEqual(set(records), {(A, "en_US")})
+		self.assertEqual(records[(A, "en_US")].name, name)
+
+	def test_template_events(self):
+		# Like the real ones, these events name no number
+		self.fetch({"mn-waba-2": [meta_template("mn_status", template_id="12345678901234567")]})
 		name = self.records("mn_status")[(B, "en")].name
-		self.assertEqual(frappe.db.get_value("WhatsApp Templates", name, "status"), "PAUSED")
+
+		for event, status in (
+			("FLAGGED", "APPROVED"),  # a warning, it can still be sent
+			("LOCKED", "APPROVED"),  # only editing is blocked
+			("PAUSED", "PAUSED"),
+			("REINSTATED", "APPROVED"),
+			("paused", "PAUSED"),  # Meta's docs use both spellings
+			("APPROVED", "APPROVED"),
+			("ARCHIVED", "ARCHIVED"),
+			("UNARCHIVED", "ARCHIVED"),  # may have been rejected before, only a fetch knows
+		):
+			with self.subTest(event=event):
+				value = {"event": event, "message_template_id": 12345678901234567, "message_template_name": "mn_status"}
+				process_payload({"entry": [{"changes": [{"field": "message_template_status_update", "value": value}]}]})
+				self.assertEqual(frappe.db.get_value("WhatsApp Templates", name, "status"), status)

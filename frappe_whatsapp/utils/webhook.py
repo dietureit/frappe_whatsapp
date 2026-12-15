@@ -427,11 +427,16 @@ def process_contacts_message(message, sender_profile_name, whatsapp_account, is_
 
 def update_template_status(value):
 	"""Update template status."""
+	event = value["event"].upper()
+	# Not statuses: a warning, a lock on editing, and a return to a status that only a fetch can tell
+	if event in ("FLAGGED", "LOCKED", "UNARCHIVED"):
+		return
+
 	frappe.db.set_value(
 		"WhatsApp Templates",
 		{"id": str(value["message_template_id"])},
 		"status",
-		value["event"],
+		"APPROVED" if event == "REINSTATED" else event,
 	)
 
 

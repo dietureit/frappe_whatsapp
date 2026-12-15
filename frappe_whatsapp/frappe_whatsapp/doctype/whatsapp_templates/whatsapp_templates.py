@@ -289,7 +289,7 @@ def fetch():
                 )
 
                 for template in response.get("data", []):
-                    existing = find_template(template["name"], template["language"], waba_accounts)
+                    existing = find_template(template, waba_accounts)
                     if existing:
                         doc = frappe.get_doc("WhatsApp Templates", existing)
                         updated += 1
@@ -385,16 +385,16 @@ def fetch():
 
     return f"Successfully fetched templates from meta. Imported: {imported}, Updated: {updated}"
 
-def find_template(meta_name, language, waba_accounts):
-    """Return our record of a Meta template. Meta identifies it by name and language inside one WABA."""
+def find_template(template, waba_accounts):
+    """Return our record of a Meta template. Inside one WABA it has its own id, name and language."""
     default_account = frappe.db.get_value("WhatsApp Account", {"is_default_incoming": 1}, "name")
-    for row in frappe.get_all(
-        "WhatsApp Templates",
-        filters={"actual_name": meta_name, "language_code": language},
-        fields=["name", "whatsapp_account"],
+    for filters in (
+        {"id": template["id"]},  # still right when someone changed the language of our record
+        {"actual_name": template["name"], "language_code": template["language"]},
     ):
-        if (row.whatsapp_account or default_account) in waba_accounts:
-            return row.name
+        for row in frappe.get_all("WhatsApp Templates", filters=filters, fields=["name", "whatsapp_account"]):
+            if (row.whatsapp_account or default_account) in waba_accounts:
+                return row.name
 
 def new_template(meta_name, language, account):
     """Return a new record for a Meta template. template_name is our unique label, actual_name is Meta's name."""
