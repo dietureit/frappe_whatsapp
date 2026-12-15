@@ -10,7 +10,7 @@ from frappe.model.document import Document
 from frappe.integrations.utils import make_post_request, make_request
 from frappe.desk.form.utils import get_pdf_link
 
-from frappe_whatsapp.utils import get_whatsapp_account
+from frappe_whatsapp.utils import get_accounts_sharing_templates, get_whatsapp_account
 
 class WhatsAppTemplates(Document):
     """Create whatsapp template."""
@@ -217,6 +217,9 @@ class WhatsAppTemplates(Document):
     def on_trash(self):
         self.get_settings()
         url = f"{self._url}/{self._version}/{self._business_id}/message_templates?name={self.actual_name}"
+        if self.id:
+            # Without the id, Meta deletes the template in every language
+            url += f"&hsm_id={self.id}"
         try:
             make_request("DELETE", url, headers=self._headers)
         except Exception:
@@ -253,14 +256,21 @@ class WhatsAppTemplates(Document):
 def fetch():
     """Fetch templates from meta."""
     """Later improve this code to pass a whatsapp account remove the js funcation so that it is called from whatsapp account doctype """
-    whatsapp_accounts = frappe.get_all('WhatsApp Account', filters={'status': 'Active'}, fields=['name', 'token', 'url', 'version', 'business_id'])
+    whatsapp_accounts = frappe.get_all('WhatsApp Account', filters={'status': 'Active'}, fields=['name', 'token', 'url', 'version', 'business_id'], order_by='creation asc')
     if not whatsapp_accounts:
         frappe.throw("No active WhatsApp Account found")
 
     imported = 0
     updated = 0
+    fetched_accounts = set()
 
     for account in whatsapp_accounts:
+        # Numbers of one WABA share their templates, so read each WABA once
+        if account.name in fetched_accounts:
+            continue
+        waba_accounts = get_accounts_sharing_templates(account.name)
+        fetched_accounts.update(waba_accounts)
+
         # get credentials
         token = frappe.get_doc("WhatsApp Account", account.name).get_password("token")
         base_url = account.url
@@ -279,21 +289,20 @@ def fetch():
                 )
 
                 for template in response.get("data", []):
-                    exists = frappe.db.exists("WhatsApp Templates", {"actual_name": template["name"]})
-                    if exists:
-                        doc = frappe.get_doc("WhatsApp Templates", {"actual_name": template["name"]})
+                    existing = find_template(template, waba_accounts)
+                    if existing:
+                        doc = frappe.get_doc("WhatsApp Templates", existing)
                         updated += 1
                     else:
-                        doc = frappe.new_doc("WhatsApp Templates")
-                        doc.template_name = template["name"]
-                        doc.actual_name = template["name"]
+                        doc = new_template(template["name"], template["language"], account.name)
                         imported += 1
 
                     doc.status = template["status"]
                     doc.language_code = template["language"]
                     doc.category = template["category"]
                     doc.id = template["id"]
-                    doc.whatsapp_account = account.name
+                    # Keep the number this template is already sent from
+                    doc.whatsapp_account = doc.whatsapp_account or account.name
                     doc.header_type = None
                     doc.header = None
                     doc.footer = None
@@ -375,6 +384,37 @@ def fetch():
                 frappe.throw(f"An unexpected server error occurred: {e}")
 
     return f"Successfully fetched templates from meta. Imported: {imported}, Updated: {updated}"
+
+def find_template(template, waba_accounts):
+    """Return our record of a Meta template. Inside one WABA it has its own id, name and language."""
+    default_account = frappe.db.get_value("WhatsApp Account", {"is_default_incoming": 1}, "name")
+    for filters in (
+        {"id": template["id"]},  # still right when someone changed the language of our record
+        {"actual_name": template["name"], "language_code": template["language"]},
+    ):
+        for row in frappe.get_all("WhatsApp Templates", filters=filters, fields=["name", "whatsapp_account"]):
+            if (row.whatsapp_account or default_account) in waba_accounts:
+                return row.name
+
+def new_template(meta_name, language, account):
+    """Return a new record for a Meta template. template_name is our unique label, actual_name is Meta's name."""
+    doc = frappe.new_doc("WhatsApp Templates")
+    doc.template_name = meta_name
+    doc.actual_name = meta_name
+
+    copies = frappe.get_all(
+        "WhatsApp Templates",
+        filters={"actual_name": meta_name},
+        fields=["language_code", "for_doctype", "field_names", "sample"],
+        order_by="creation asc",
+    )
+    if copies:
+        doc.template_name = f"{meta_name} ({account}, {language})"
+        # Meta doesn't know these settings. Without them the copy would send wrong values
+        source = next((c for c in copies if c.language_code == language), copies[0])
+        doc.update({field: source[field] for field in ("for_doctype", "field_names", "sample")})
+
+    return doc
 
 def upsert_doc_without_hooks(doc, child_dt, child_field):
     """Insert or update a parent document and its children without hooks."""
